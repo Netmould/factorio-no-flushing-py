@@ -3,8 +3,9 @@
   "version": "0.0.1",
   "title": "No Flushing Fluids",
   "author": "mady.e2",
-  "homepage": "",
-  "description": "Simple mod to prevent the user from flushing or destroying fluids",
+  "source": "https://github.com/mady-cat/factorio-no-flushing/tree/main",
+  "homepage": "https://github.com/mady-cat/factorio-no-flushing/tree/main",
+  "description": "Simple mod to prevent the user from flushing or destroying fluids by mining storage tanks. On 2.1, this includes bot deconstruction, and intelligently allows destruction of storage tanks if the fluid can be stored in connected tanks.",
   "factorio_version": "2.1",
   "dependencies": [
     "base >= 2.0"
