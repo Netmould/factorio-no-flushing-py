@@ -6,7 +6,7 @@ data:extend(
         name = "noflush_allowed-flushable-amount",
         setting_type="runtime-global",
         minimum_value=0,
-        default_value=1000,
+        default_value=200,
         order = "a"
     },
     {
@@ -29,7 +29,7 @@ data:extend(
         type = "string-setting",
         name = "noflush_non-flushable-fluids",
         setting_type="runtime-global",
-        default_value="water,heavy-oil,light-oil,lubricant",
+        default_value="water,heavy-oil,light-oil,lubricant,chlorine,coal-gas,flue-gas,refined-natural-gas,anthracene-oil,residual-oil,naphtha,gasoline,wastewater,muddy-sludge",
         order = "d"
     },
     {

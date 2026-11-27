@@ -12,7 +12,7 @@ local function is_nonflushable_fluid(fluid_str)
     if settings.global["noflush_use-blocklist"] then
         return not str_is_in_comma_sep_str(fluid_str, settings.global["noflush_flushable-fluids"].value)
     else
-        return str_is_in_comma_sep_str(fluid_str, settings.global["noflush_nonflushable-fluids"].value)
+        return str_is_in_comma_sep_str(fluid_str, settings.global["noflush_non-flushable-fluids"].value)
     end
 end
 
@@ -68,12 +68,10 @@ local function handle_pre_mine_event(entity, is_robot_mining)
     for fluid, amount in pairs(fluid_contents) do
         if is_flushing_disallowed(fluid, amount) then
             if entity.type == "storage-tank" then
-                if helpers.compare_versions(helpers.game_version, "2.1") >= 0 then
-                    local remaining_capacity = get_remaining_fluid_segment_capacity(entity, fluid, amount)
-                    if remaining_capacity > amount then
-                        -- fluid will drain to other storage, so this is OK
-                        return
-                    end
+                local remaining_capacity = get_remaining_fluid_segment_capacity(entity, fluid, amount)
+                if remaining_capacity > amount then
+                    -- fluid will drain to other storage, so this is OK
+                    return
                 end
                 game.print(
                     "Sorry, you can't delete " .. serpent.block(entity) .. " when "..math.floor(amount).." ".. fluid
