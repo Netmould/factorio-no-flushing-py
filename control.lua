@@ -9,11 +9,7 @@ local function str_is_in_comma_sep_str(inputstr, comma_sep_str)
 end
 
 local function is_nonflushable_fluid(fluid_str)
-    if settings.global["noflush_use-blocklist"] then
-        return not str_is_in_comma_sep_str(fluid_str, settings.global["noflush_flushable-fluids"].value)
-    else
-        return str_is_in_comma_sep_str(fluid_str, settings.global["noflush_non-flushable-fluids"].value)
-    end
+    return not str_is_in_comma_sep_str(fluid_str, settings.global["noflush_flushable-fluids"].value)
 end
 
 local function lifetime_flushes_remaining()
@@ -21,7 +17,13 @@ local function lifetime_flushes_remaining()
     return storage["lifetime_flushes"] <= settings.global["noflush_max-lifetime-flushes"].value
 end
 local function is_flushing_disallowed(fluid_str, amount)
-    return is_nonflushable_fluid(fluid_str)
+    local fluid_is_nonflushable = is_nonflushable_fluid(fluid_str)
+    if settings.global["noflush_pyhm_block_steam_water"] then
+        if fluid_str == "steam" or fluid_str == "water" then
+            fluid_is_nonflushable = true
+        end
+    end
+    return fluid_is_nonflushable
         and (amount > settings.global["noflush_allowed-flushable-amount"].value
             or (amount > 10 and not lifetime_flushes_remaining()))
 end
@@ -45,8 +47,11 @@ end)
 script.on_event(defines.events.on_player_flushed_fluid, function (event)
     if is_flushing_disallowed(event.fluid, event.amount) then
         local remaining_amount = event.amount
-        local i = 1
+        local fluid_temperature = event.entity.get_fluid_temperature()
         remaining_amount = event.entity.insert_fluid({ name = event.fluid, amount = remaining_amount })
+        if event.entity.set_fluid_temperature then
+            event.entity.set_fluid_temperature(fluid_temperature)
+        end
         game.print("Sorry, you can't flush " ..math.floor(event.amount) .." " .. event.fluid.. "! You must consume the fluid in the game.")
     else
         if event.amount > 10 then

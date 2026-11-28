@@ -22,22 +22,23 @@ data:extend(
         type = "bool-setting",
         name = "noflush_use-blocklist",
         setting_type="runtime-global",
-        default_value=false,
+        default_value=true,
         order = "c"
     },
-    {
-        type = "string-setting",
-        name = "noflush_non-flushable-fluids",
-        setting_type="runtime-global",
-        default_value="water,heavy-oil,light-oil,lubricant,chlorine,coal-gas,flue-gas,refined-natural-gas,anthracene-oil,residual-oil,naphtha,gasoline,wastewater,muddy-sludge",
-        order = "d"
-    },
+    
     {
         type = "string-setting",
         name = "noflush_flushable-fluids",
         setting_type="runtime-global",
-        default_value="steam",
+        default_value="water,steam",
         order = "e"
     },
+    {
+        type = "bool-setting",
+        name = "noflush_pyhm_block_steam_water",
+        setting_type="runtime-global",
+        default_value=true,
+        order = "f"
+    }
 }
 )
