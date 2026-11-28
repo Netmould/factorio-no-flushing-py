@@ -28,6 +28,13 @@ data:extend(
     
     {
         type = "string-setting",
+        name = "noflush_non-flushable-fluids",
+        setting_type="runtime-global",
+        default_value="water,heavy-oil,light-oil,lubricant",
+        order = "d"
+    },
+    {
+        type = "string-setting",
         name = "noflush_flushable-fluids",
         setting_type="runtime-global",
         default_value="water,steam",
