@@ -19,26 +19,18 @@ data:extend(
 
     },
     {
-        type = "bool-setting",
-        name = "noflush_use-blocklist",
-        setting_type="runtime-global",
-        default_value=true,
-        order = "c"
-    },
-    
-    {
         type = "string-setting",
         name = "noflush_non-flushable-fluids",
         setting_type="runtime-global",
         default_value="water,heavy-oil,light-oil,lubricant",
-        order = "d"
+        order = "c"
     },
     {
         type = "string-setting",
         name = "noflush_flushable-fluids",
         setting_type="runtime-global",
         default_value="water,steam",
-        order = "e"
+        order = "d"
     },
     {
         type = "bool-setting",
