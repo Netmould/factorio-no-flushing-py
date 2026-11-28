@@ -6,7 +6,7 @@ data:extend(
         name = "noflush_allowed-flushable-amount",
         setting_type="runtime-global",
         minimum_value=0,
-        default_value=200,
+        default_value=1000,
         order = "a"
     },
     {
