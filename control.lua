@@ -73,18 +73,21 @@ script.on_nth_tick(87, function(event)
     end
 end)
 
+-- Temperature preservation is NOT possible in Factorio 2.1: no Lua API
+-- (fluidbox[1].temperature, get_fluid_segment_temperature,
+-- get_fluid_temperature, fluidbox.temperature, etc.) exposes tank fluid
+-- temperature. All attempts return nil. Temperature will reset to default
+-- on flush restoration.
 local function read_tank_heat(entity)
     -- Debug: bracket access LuaFluidBox[1]
     local ok_idx, idx_val = pcall(function()
         local fb = entity.fluidbox
         if fb and fb[1] then
-            game.print("[pyHM] fluidbox[1] exists")
             return fb[1].temperature
         end
         return nil
     end)
     if ok_idx and idx_val ~= nil then
-        game.print("[pyHM] HOT: fluidbox[1].temperature=" .. tostring(idx_val))
         return idx_val
     end
 
@@ -105,7 +108,6 @@ local function read_tank_heat(entity)
     for _, fetch in ipairs(fetchers) do
         local ok, value = pcall(fetch)
         if ok and value ~= nil then
-            game.print("[pyHM] HOT: found via API=" .. tostring(fetch))
             return value
         end
     end
@@ -123,17 +125,14 @@ local function read_tank_heat(entity)
     if box then
         local ok_t, t_val = pcall(function() return box.get_temperature(1) end)
         if ok_t and t_val ~= nil then
-            game.print("[pyHM] HOT: fluidbox.get_temperature(1)=" .. tostring(t_val))
             return t_val
         end
         local ok_prop, t_prop = pcall(function() return box.temperature end)
         if ok_prop and t_prop ~= nil then
-            game.print("[pyHM] HOT: fluidbox.temperature=" .. tostring(t_prop))
             return t_prop
         end
     end
 
-    game.print("[pyHM] COLD: no temperature API returned a value for unit=" .. tostring(entity.unit_number))
     return nil
 end
 
@@ -153,7 +152,6 @@ script.on_event(defines.events.on_gui_opened, function(event)
 
     storage.tank_fluid_temps[entity.unit_number] = read_tank_heat(entity)
     local cached = storage.tank_fluid_temps[entity.unit_number]
-    game.print("[pyHM] Cached temp=" .. tostring(cached) .. " for unit=" .. tostring(entity.unit_number))
 end)
 script.on_event(defines.events.on_entity_died, function(event)
     local entity = event.entity
