@@ -73,11 +73,9 @@ script.on_nth_tick(87, function(event)
     end
 end)
 
--- Temperature preservation is NOT possible in Factorio 2.1: no Lua API
--- (fluidbox[1].temperature, get_fluid_segment_temperature,
--- get_fluid_temperature, fluidbox.temperature, etc.) exposes tank fluid
--- temperature. All attempts return nil. Temperature will reset to default
--- on flush restoration.
+-- Temperature preservation test: trying fb.get_fluid(i) and
+-- fb.get_fluid_segment_contents(i) on LuaFluidBox (Factorio 2.0+ methods).
+-- Previous entity-level APIs all returned nil. Testing fluidbox-level APIs now.
 local function read_tank_heat(entity)
     -- Debug: bracket access LuaFluidBox[1]
     local ok_idx, idx_val = pcall(function()
@@ -88,51 +86,35 @@ local function read_tank_heat(entity)
         return nil
     end)
     if ok_idx and idx_val ~= nil then
+        game.print("[pyHM] HOT: fluidbox[1].temperature=" .. tostring(idx_val))
         return idx_val
     end
 
-    local fetchers = {
-        function() return entity.get_fluid_segment_temperature(1) end,
-        function() return entity.get_fluid_segment_temperature() end,
-        function()
-            local data = entity.get_fluid_segment_contents(1)
-            if type(data) == "table" then return data.temperature end
-            return nil
-        end,
-        function() return entity.get_fluid_temperature(1) end,
-        function() return entity.get_fluid_temperature() end,
-        function() return entity.fluid_temperature end,
-        function() return entity.temperature end,
-    }
+    local fb = nil
+    local ok_fb, fb_result = pcall(function() return entity.fluidbox end)
+    if ok_fb and fb_result then fb = fb_result end
 
-    for _, fetch in ipairs(fetchers) do
-        local ok, value = pcall(fetch)
-        if ok and value ~= nil then
-            return value
+    if fb then
+        for i = 1, #fb do
+            local ok_fluid, fluid = pcall(function() return fb.get_fluid(i) end)
+            if ok_fluid and fluid and fluid.temperature then
+                game.print("[pyHM] HOT: fb.get_fluid(" .. i .. ").temperature=" .. tostring(fluid.temperature))
+                return fluid.temperature
+            end
+
+            local ok_seg, seg_contents = pcall(function() return fb.get_fluid_segment_contents(i) end)
+            if ok_seg and seg_contents then
+                for name, data in pairs(seg_contents) do
+                    if type(data) == "table" and data.temperature then
+                        game.print("[pyHM] HOT: fb.get_fluid_segment_contents(" .. i .. ")." .. name .. ".temperature=" .. tostring(data.temperature))
+                        return data.temperature
+                    end
+                end
+            end
         end
     end
 
-    local box = nil
-    local ok_box, box_result = pcall(function()
-        local ok_fb, fb = pcall(function() return entity.fluidbox end)
-        if ok_fb and fb then return fb end
-        local ok_gfb, gfb = pcall(function() return entity.get_fluidbox(1) end)
-        if ok_gfb and gfb then return gfb end
-        return nil
-    end)
-    if ok_box and box_result then box = box_result end
-
-    if box then
-        local ok_t, t_val = pcall(function() return box.get_temperature(1) end)
-        if ok_t and t_val ~= nil then
-            return t_val
-        end
-        local ok_prop, t_prop = pcall(function() return box.temperature end)
-        if ok_prop and t_prop ~= nil then
-            return t_prop
-        end
-    end
-
+    game.print("[pyHM] COLD: no temperature API returned a value for unit=" .. tostring(entity.unit_number))
     return nil
 end
 
