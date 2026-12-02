@@ -73,9 +73,9 @@ script.on_nth_tick(87, function(event)
     end
 end)
 
--- Temperature preservation test: trying fb.get_fluid(i) and
--- fb.get_fluid_segment_contents(i) on LuaFluidBox (Factorio 2.0+ methods).
--- Previous entity-level APIs all returned nil. Testing fluidbox-level APIs now.
+-- Temperature preservation test: trying all Factorio 2.0/2.1 fluidbox APIs.
+-- Storage tanks live in a shared LuaFluidSegment, so entity-level APIs return nil.
+-- The working API is fb.get_fluid_segment_fluid(1) on LuaFluidBox.
 local function read_tank_heat(entity)
     -- Debug: bracket access LuaFluidBox[1]
     local ok_idx, idx_val = pcall(function()
@@ -95,20 +95,29 @@ local function read_tank_heat(entity)
     if ok_fb and fb_result then fb = fb_result end
 
     if fb then
+        -- Try direct fluidbox read (Factorio 2.0+ method on LuaFluidBox)
         for i = 1, #fb do
             local ok_fluid, fluid = pcall(function() return fb.get_fluid(i) end)
             if ok_fluid and fluid and fluid.temperature then
                 game.print("[pyHM] HOT: fb.get_fluid(" .. i .. ").temperature=" .. tostring(fluid.temperature))
                 return fluid.temperature
             end
+        end
 
-            local ok_seg, seg_contents = pcall(function() return fb.get_fluid_segment_contents(i) end)
-            if ok_seg and seg_contents then
-                for name, data in pairs(seg_contents) do
-                    if type(data) == "table" and data.temperature then
-                        game.print("[pyHM] HOT: fb.get_fluid_segment_contents(" .. i .. ")." .. name .. ".temperature=" .. tostring(data.temperature))
-                        return data.temperature
-                    end
+        -- KEY API for Factorio 2.0/2.1 storage tanks: get_fluid_segment_fluid on LuaFluidBox
+        local ok_seg_fluid, seg_fluid = pcall(function() return fb.get_fluid_segment_fluid(1) end)
+        if ok_seg_fluid and seg_fluid and seg_fluid.temperature then
+            game.print("[pyHM] HOT: fb.get_fluid_segment_fluid(1).temperature=" .. tostring(seg_fluid.temperature))
+            return seg_fluid.temperature
+        end
+
+        -- Fallback: get_fluid_segment_contents on LuaFluidBox
+        local ok_seg, seg_contents = pcall(function() return fb.get_fluid_segment_contents(1) end)
+        if ok_seg and seg_contents then
+            for name, data in pairs(seg_contents) do
+                if type(data) == "table" and data.temperature then
+                    game.print("[pyHM] HOT: fb.get_fluid_segment_contents(1)." .. name .. ".temperature=" .. tostring(data.temperature))
+                    return data.temperature
                 end
             end
         end
@@ -129,10 +138,13 @@ script.on_event(defines.events.on_gui_opened, function(event)
     if not entity.unit_number then return end
 
     storage.tank_fluid_temps = storage.tank_fluid_temps or {}
+    storage.pyhm_player_temp = storage.pyhm_player_temp or {}
 
     if entity.type ~= "storage-tank" then return end
 
-    storage.tank_fluid_temps[entity.unit_number] = read_tank_heat(entity)
+    local temp = read_tank_heat(entity)
+    storage.tank_fluid_temps[entity.unit_number] = temp
+    storage.pyhm_player_temp[event.player_index] = { fluid = entity.get_fluid_contents() and next(entity.get_fluid_contents()) or "steam", temp = temp }
     local cached = storage.tank_fluid_temps[entity.unit_number]
 end)
 script.on_event(defines.events.on_entity_died, function(event)
@@ -222,6 +234,13 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
     if not heat and event.entity and event.entity.unit_number then
         heat = storage.tank_fluid_temps and storage.tank_fluid_temps[event.entity.unit_number]
         if heat then heat_source = "cache" end
+    end
+    if not heat and event.player_index then
+        local player_cache = storage.pyhm_player_temp and storage.pyhm_player_temp[event.player_index]
+        if player_cache and player_cache.temp then
+            heat = player_cache.temp
+            heat_source = "player_cache"
+        end
     end
     if not heat then
         heat = read_tank_heat(event.entity)
