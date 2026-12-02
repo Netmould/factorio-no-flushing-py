@@ -2,6 +2,7 @@ require "scripts.composite-entity"
 
 local function init()
     storage.composite_entities = storage.composite_entities or {}
+    storage.pyhm_restore_tanks = storage.pyhm_restore_tanks or {}
     storage.coal_plants = storage.coal_plants or {}
     storage.pyhm_temps = storage.pyhm_temps or {}
     for _, force in pairs(game.forces) do
@@ -143,17 +144,16 @@ end
 -- remember the temperature from before the flush. Only tanks the player
 -- actually opens are cached (no full-world scan).
 script.on_event(defines.events.on_gui_opened, function(event)
+    if not settings.global["pyhm-noflush-enabled"].value then return end
     if event.gui_type ~= defines.gui_type.entity then return end
     local entity = event.entity
     if not entity or not entity.valid then return end
     if not entity.unit_number then return end
-
-    storage.pyhm_temps = storage.pyhm_temps or {}
-
-    if entity.type ~= "storage-tank" then return end
+    if (entity.fluids_count or 0) == 0 then return end
 
     snapshot_fluid_system(event.player_index, entity)
 end)
+
 script.on_event(defines.events.on_entity_died, function(event)
     local entity = event.entity
     if not entity.valid or not entity.unit_number then return end
@@ -201,23 +201,17 @@ end)
 -- and attempts to preserve fluid temperature when restoration occurs.
 -- Uses pyHM runtime settings for configuration.
 
-local function fluid_name_in_list(name, list_str)
-    for item in string.gmatch(list_str, "([^,]+)") do
-        if item == name then
-            return true
-        end
-    end
-    return false
-end
-
-local ALLOWED_FLUID_LIST = "water,steam"
+local ALLOWED_FLUIDS = {
+    water = true,
+    steam = true,
+}
 
 local function fluid_is_protected(fluid_name)
     local block_common = settings.global["pyhm-noflush-block-steam-water"].value
-    if block_common and (fluid_name == "steam" or fluid_name == "water") then
+    if block_common and ALLOWED_FLUIDS[fluid_name] then
         return true
     end
-    return not fluid_name_in_list(fluid_name, ALLOWED_FLUID_LIST)
+    return not ALLOWED_FLUIDS[fluid_name]
 end
 
 local function block_fluid_operation(fluid_name, amount)
@@ -227,7 +221,6 @@ local function block_fluid_operation(fluid_name, amount)
     local limit = settings.global["pyhm-noflush-allowed-flushable-amount"].value
     return amount > limit
 end
-
 
 script.on_event(defines.events.on_player_flushed_fluid, function(event)
     if not settings.global["pyhm-noflush-enabled"].value then return end
@@ -247,20 +240,25 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
                 heat = cache.fallback[event.fluid]
             end
         end
+
+        local insert_payload = { name = event.fluid, amount = event.amount }
+        if heat then
+            insert_payload.temperature = heat
+        end
+        pcall(function() entity.insert_fluid(insert_payload) end)
     end
 
-    local insert_payload = { name = event.fluid, amount = event.amount }
-    if heat then
-        insert_payload.temperature = heat
+    local player = game.get_player(event.player_index)
+    if player then
+        player.print("Sorry, you can't flush " .. math.floor(event.amount) .. " " .. event.fluid
+            .. "! You must consume the fluid in the game.")
     end
-    pcall(function() event.entity.insert_fluid(insert_payload) end)
-
-    game.print("Sorry, you can't flush " .. math.floor(event.amount) .. " " .. event.fluid
-        .. "! You must consume the fluid in the game.")
 end)
+
 local function tank_free_space(entity, fluid_name, current_amount)
-    for index = 1, entity.fluids_count do
-        if entity.get_fluid_segment_fluid(index).name == fluid_name then
+    for index = 1, (entity.fluids_count or 0) do
+        local seg_fluid = entity.get_fluid_segment_fluid(index)
+        if seg_fluid and seg_fluid.name == fluid_name then
             local capacity = entity.get_fluid_segment_capacity(index)
             return capacity - current_amount - entity.get_fluid_capacity(index)
         end
@@ -268,42 +266,118 @@ local function tank_free_space(entity, fluid_name, current_amount)
     return 0
 end
 
-local function prevent_tank_mining(entity, is_by_robot)
+local function capture_entity_fluids(entity)
+    local saved = {}
+    for i = 1, (entity.fluids_count or 0) do
+        local ok, f = pcall(function() return entity.get_fluid(i) end)
+        if ok and f and f.name and f.amount and f.amount > 0 then
+            saved[#saved + 1] = {
+                name = f.name,
+                amount = f.amount,
+                temperature = f.temperature,
+            }
+        end
+    end
+    return saved
+end
+
+local function prevent_tank_mining(entity, player_index, is_by_robot)
+    if not (entity and entity.valid and entity.type == "storage-tank") then return end
+    if not settings.global["pyhm-noflush-prevent-deconstruction"].value then return end
+
     local contents = entity.get_fluid_contents()
+    local blocked_fluid = nil
+    local blocked_amount = 0
+
     for fluid_name, amount in pairs(contents) do
         if block_fluid_operation(fluid_name, amount) then
-            if not settings.global["pyhm-noflush-prevent-deconstruction"].value then
-                return
+            local free = tank_free_space(entity, fluid_name, amount)
+            if not (free > amount) then
+                blocked_fluid = fluid_name
+                blocked_amount = amount
+                break
             end
-            if entity.type == "storage-tank" then
-                local free = tank_free_space(entity, fluid_name, amount)
-                if free > amount then
-                    return
+        end
+    end
+
+    if not blocked_fluid then return end
+
+    if is_by_robot then
+        entity.cancel_deconstruction(entity.force, entity.last_user)
+        return
+    end
+
+    local player = player_index and game.get_player(player_index)
+    if player then
+        player.print(
+            "Sorry, you can't delete this storage tank when " .. math.floor(blocked_amount) .. " " .. blocked_fluid
+            .. " would be destroyed by doing so. You must consume the fluid in the game."
+        )
+    end
+
+    storage.pyhm_restore_tanks = storage.pyhm_restore_tanks or {}
+    storage.pyhm_restore_tanks[#storage.pyhm_restore_tanks + 1] = {
+        surface = entity.surface,
+        name = entity.name,
+        position = entity.position,
+        direction = entity.direction,
+        force = entity.force,
+        quality = entity.quality,
+        fluids = capture_entity_fluids(entity),
+        player_index = player_index,
+    }
+end
+
+script.on_event(defines.events.on_tick, function()
+    local queue = storage.pyhm_restore_tanks
+    if not queue then return end
+    if #queue == 0 then return end
+
+    storage.pyhm_restore_tanks = {}
+    for _, data in ipairs(queue) do
+        if data.surface and data.surface.valid then
+            local player = data.player_index and game.get_player(data.player_index)
+            if player and player.valid then
+                local removed = player.remove_item({
+                    name = data.name,
+                    count = 1,
+                    quality = data.quality,
+                })
+                if removed == 0 and player.cursor_stack and player.cursor_stack.valid_for_read
+                    and player.cursor_stack.name == data.name then
+                    player.cursor_stack.count = player.cursor_stack.count - 1
                 end
-                game.print(
-                    "Sorry, you can't delete this storage tank when " .. math.floor(amount) .. " " .. fluid_name
-                    .. " would be destroyed by doing so. You must consume the fluid in the game."
-                )
-                entity.cancel_deconstruction(entity.force, entity.last_user)
-                if not is_by_robot then
-                    entity.clone({ position = entity.position })
+            end
+
+            local restored = data.surface.create_entity({
+                name = data.name,
+                position = data.position,
+                direction = data.direction,
+                force = data.force,
+                quality = data.quality,
+                create_build_effect_smoke = false,
+            })
+
+            if restored and restored.valid then
+                for _, fluid in ipairs(data.fluids) do
+                    pcall(function() restored.insert_fluid(fluid) end)
                 end
             end
         end
     end
-end
+end)
 
 script.on_event(defines.events.on_pre_player_mined_item, function(event)
     if not settings.global["pyhm-noflush-enabled"].value then return end
-    prevent_tank_mining(event.entity, false)
+    prevent_tank_mining(event.entity, event.player_index, false)
 end)
 
 script.on_event(defines.events.on_robot_pre_mined, function(event)
     if not settings.global["pyhm-noflush-enabled"].value then return end
-    prevent_tank_mining(event.entity, true)
+    prevent_tank_mining(event.entity, nil, true)
 end)
 
 script.on_event(defines.events.on_space_platform_pre_mined, function(event)
     if not settings.global["pyhm-noflush-enabled"].value then return end
-    prevent_tank_mining(event.entity, false)
+    prevent_tank_mining(event.entity, nil, true)
 end)
