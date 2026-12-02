@@ -1,4 +1,3 @@
-local serpent = require("serpent")
 require "scripts.composite-entity"
 
 local function init()
@@ -171,7 +170,7 @@ local function read_tank_heat(entity)
     local ok_idx, idx_val = pcall(function()
         local fb = entity.fluidbox
         if fb and fb[1] then
-            game.print("[pyHM] fluidbox[1]=" .. serpent.block(fb[1]))
+            game.print("[pyHM] fluidbox[1] exists")
             return fb[1].temperature
         end
         return nil
