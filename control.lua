@@ -115,13 +115,14 @@ local function snapshot_fluid_system(player_index, start_entity)
         if curr and curr.valid then
             local count = curr.fluids_count or 0
             local unit_temps = {}
-            local matches_target = (curr == start_entity)
+            local has_target_fluid = (curr == start_entity)
+            local has_foreign_fluid = false
 
             for i = 1, count do
                 local ok, f = pcall(function() return curr.get_fluid(i) end)
                 if ok and f and f.name then
                     if not next(target_fluids) or target_fluids[f.name] then
-                        matches_target = true
+                        has_target_fluid = true
                         if f.temperature then
                             unit_temps[f.name] = f.temperature
                             if not data.fallback[f.name] then
@@ -136,6 +137,8 @@ local function snapshot_fluid_system(player_index, start_entity)
                                 temperature = f.temperature,
                             }
                         end
+                    else
+                        has_foreign_fluid = true
                     end
                 end
             end
@@ -144,7 +147,7 @@ local function snapshot_fluid_system(player_index, start_entity)
                 data.by_unit[curr.unit_number] = unit_temps
             end
 
-            if matches_target or count == 0 then
+            if has_target_fluid or not has_foreign_fluid then
                 for i = 1, count do
                     local ok_conns, conns = pcall(function() return curr.get_fluid_box_pipe_connections(i) end)
                     if ok_conns and conns then
