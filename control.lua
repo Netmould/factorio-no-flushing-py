@@ -1,3 +1,4 @@
+local serpent = require("serpent")
 require "scripts.composite-entity"
 
 local function init()
@@ -88,6 +89,8 @@ script.on_event(defines.events.on_gui_opened, function(event)
     if entity.type ~= "storage-tank" then return end
 
     storage.tank_fluid_temps[entity.unit_number] = read_tank_heat(entity)
+    local cached = storage.tank_fluid_temps[entity.unit_number]
+    game.print("[pyHM] Cached temp=" .. tostring(cached) .. " for unit=" .. tostring(entity.unit_number))
 end)
 script.on_event(defines.events.on_entity_died, function(event)
     local entity = event.entity
@@ -164,6 +167,20 @@ local function block_fluid_operation(fluid_name, amount)
 end
 
 local function read_tank_heat(entity)
+    -- Debug: bracket access LuaFluidBox[1]
+    local ok_idx, idx_val = pcall(function()
+        local fb = entity.fluidbox
+        if fb and fb[1] then
+            game.print("[pyHM] fluidbox[1]=" .. serpent.block(fb[1]))
+            return fb[1].temperature
+        end
+        return nil
+    end)
+    if ok_idx and idx_val ~= nil then
+        game.print("[pyHM] HOT: fluidbox[1].temperature=" .. tostring(idx_val))
+        return idx_val
+    end
+
     local fetchers = {
         function() return entity.get_fluid_segment_temperature(1) end,
         function() return entity.get_fluid_segment_temperature() end,
@@ -181,6 +198,7 @@ local function read_tank_heat(entity)
     for _, fetch in ipairs(fetchers) do
         local ok, value = pcall(fetch)
         if ok and value ~= nil then
+            game.print("[pyHM] HOT: found via API=" .. tostring(fetch))
             return value
         end
     end
@@ -197,26 +215,38 @@ local function read_tank_heat(entity)
 
     if box then
         local ok_t, t_val = pcall(function() return box.get_temperature(1) end)
-        if ok_t and t_val ~= nil then return t_val end
+        if ok_t and t_val ~= nil then
+            game.print("[pyHM] HOT: fluidbox.get_temperature(1)=" .. tostring(t_val))
+            return t_val
+        end
         local ok_prop, t_prop = pcall(function() return box.temperature end)
-        if ok_prop and t_prop ~= nil then return t_prop end
+        if ok_prop and t_prop ~= nil then
+            game.print("[pyHM] HOT: fluidbox.temperature=" .. tostring(t_prop))
+            return t_prop
+        end
     end
 
+    game.print("[pyHM] COLD: no temperature API returned a value for unit=" .. tostring(entity.unit_number))
     return nil
 end
 script.on_event(defines.events.on_player_flushed_fluid, function(event)
     if not block_fluid_operation(event.fluid, event.amount) then return end
 
     local heat = nil
+    local heat_source = "none"
     if event.temperature then
         heat = event.temperature
+        heat_source = "event"
     end
     if not heat and event.entity and event.entity.unit_number then
         heat = storage.tank_fluid_temps and storage.tank_fluid_temps[event.entity.unit_number]
+        if heat then heat_source = "cache" end
     end
     if not heat then
         heat = read_tank_heat(event.entity)
+        if heat then heat_source = "direct" end
     end
+    game.print("[pyHM] Flush: fluid=" .. event.fluid .. " amount=" .. math.floor(event.amount) .. " temp=" .. tostring(heat) .. " source=" .. heat_source)
 
     local insert_payload = { name = event.fluid, amount = event.amount }
     if heat then
