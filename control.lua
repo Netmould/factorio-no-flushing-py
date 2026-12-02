@@ -226,26 +226,61 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
     if not settings.global["pyhm-noflush-enabled"].value then return end
     if not block_fluid_operation(event.fluid, event.amount) then return end
 
-    local heat = nil
     local entity = event.entity
-    if entity and entity.valid then
-        local cache = storage.pyhm_temps and storage.pyhm_temps[event.player_index]
-        if cache then
-            -- 1. Exact segment/entity match (preserves different temperatures of the SAME fluid!)
-            if entity.unit_number and cache.by_unit[entity.unit_number] then
-                heat = cache.by_unit[entity.unit_number][event.fluid]
-            end
-            -- 2. Fallback by fluid name across the whole system
-            if not heat and cache.fallback then
-                heat = cache.fallback[event.fluid]
-            end
-        end
+    if not (entity and entity.valid) then return end
 
-        local insert_payload = { name = event.fluid, amount = event.amount }
-        if heat then
-            insert_payload.temperature = heat
+    local cache = storage.pyhm_temps and storage.pyhm_temps[event.player_index]
+    local fallback_heat = cache and cache.fallback and cache.fallback[event.fluid]
+
+    local function get_heat_for(target)
+        if cache and target.unit_number and cache.by_unit[target.unit_number] then
+            return cache.by_unit[target.unit_number][event.fluid] or fallback_heat
         end
-        pcall(function() entity.insert_fluid(insert_payload) end)
+        return fallback_heat
+    end
+
+    -- 1. Try inserting into the clicked entity first
+    local remaining = event.amount
+    local payload = { name = event.fluid, amount = remaining, temperature = get_heat_for(entity) }
+    local ok, inserted = pcall(function() return entity.insert_fluid(payload) end)
+    if ok and inserted then
+        remaining = remaining - inserted
+    end
+
+    -- 2. If the user flushed the whole fluid system (past pumps/valves) and the clicked
+    -- segment couldn't hold all of it, distribute the rest across connected entities
+    if remaining > 0.1 then
+        local visited = {}
+        local queue = { entity }
+        local head = 1
+        if entity.unit_number then visited[entity.unit_number] = true end
+
+        while head <= #queue and head <= 2000 and remaining > 0.1 do
+            local curr = queue[head]
+            head = head + 1
+            if curr and curr.valid then
+                if curr ~= entity then
+                    local p = { name = event.fluid, amount = remaining, temperature = get_heat_for(curr) }
+                    local ok_ins, ins = pcall(function() return curr.insert_fluid(p) end)
+                    if ok_ins and ins and ins > 0 then
+                        remaining = remaining - ins
+                    end
+                end
+
+                for i = 1, (curr.fluids_count or 0) do
+                    local ok_c, conns = pcall(function() return curr.get_fluid_connections(i) end)
+                    if ok_c and conns then
+                        for _, conn in pairs(conns) do
+                            local neighbor = conn.owner or conn.entity or conn
+                            if neighbor and neighbor.valid and neighbor.unit_number and not visited[neighbor.unit_number] then
+                                visited[neighbor.unit_number] = true
+                                queue[#queue + 1] = neighbor
+                            end
+                        end
+                    end
+                end
+            end
+        end
     end
 
     local player = game.get_player(event.player_index)
@@ -254,6 +289,7 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
             .. "! You must consume the fluid in the game.")
     end
 end)
+
 
 local function tank_free_space(entity, fluid_name, current_amount)
     for index = 1, (entity.fluids_count or 0) do
