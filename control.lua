@@ -230,6 +230,7 @@ end
 
 
 script.on_event(defines.events.on_player_flushed_fluid, function(event)
+    if not settings.global["pyhm-noflush-enabled"].value then return end
     if not block_fluid_operation(event.fluid, event.amount) then return end
 
     local heat = nil
@@ -341,13 +342,16 @@ local function prevent_tank_mining(entity, is_by_robot)
 end
 
 script.on_event(defines.events.on_pre_player_mined_item, function(event)
+    if not settings.global["pyhm-noflush-enabled"].value then return end
     prevent_tank_mining(event.entity, false)
 end)
 
 script.on_event(defines.events.on_robot_pre_mined, function(event)
+    if not settings.global["pyhm-noflush-enabled"].value then return end
     prevent_tank_mining(event.entity, true)
 end)
 
 script.on_event(defines.events.on_space_platform_pre_mined, function(event)
+    if not settings.global["pyhm-noflush-enabled"].value then return end
     prevent_tank_mining(event.entity, false)
 end)

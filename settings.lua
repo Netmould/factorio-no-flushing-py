@@ -1,6 +1,12 @@
 
 data:extend({
     {
+        type = "bool-setting",
+        name = "pyhm-noflush-enabled",
+        default_value = true,
+        setting_type = "runtime-global"
+    },
+    {
         type = "int-setting",
         name = "pyhm-noflush-allowed-flushable-amount",
         default_value = 50,
