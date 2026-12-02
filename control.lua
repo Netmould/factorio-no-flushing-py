@@ -74,72 +74,20 @@ script.on_nth_tick(87, function(event)
 end)
 
 -- Cache storage tank fluid temperature when the player opens its GUI.
--- on_player_flushed_fluid fires after Factorio already removed the fluid,
--- so we need to remember the temperature from before the flush.
--- We only cache tanks the player actually looks at (no full-world scan).
+-- The flush event fires after the fluid is already removed, so we must
+-- remember the temperature from before the flush. Only tanks the player
+-- actually opens are cached (no full-world scan).
 script.on_event(defines.events.on_gui_opened, function(event)
     if event.gui_type ~= defines.gui_type.entity then return end
     local entity = event.entity
     if not entity or not entity.valid then return end
     if not entity.unit_number then return end
 
-    -- Ensure storage table exists (init() may not have run yet for this save)
     storage.tank_fluid_temps = storage.tank_fluid_temps or {}
 
     if entity.type ~= "storage-tank" then return end
 
-    -- Try all Factorio 2.1 temperature APIs silently; cache result if found
-    local temp = nil
-    local api_tried = {}
-
-    local function try_temp(fn)
-        table.insert(api_tried, tostring(fn))
-        local ok, val = pcall(fn)
-        if ok and val ~= nil then
-            temp = val
-            return true
-        end
-        return false
-    end
-
-    -- Factorio 2.1 segment API
-    try_temp(function() return entity.get_fluid_segment_temperature(1) end)
-    try_temp(function() return entity.get_fluid_segment_temperature() end)
-    -- Factorio 2.1 segment contents (may include temperature field)
-    try_temp(function()
-        local contents = entity.get_fluid_segment_contents(1)
-        if contents and type(contents) == "table" then
-            return contents.temperature
-        end
-        return nil
-    end)
-    -- Simple entity methods
-    try_temp(function() return entity.get_fluid_temperature(1) end)
-    try_temp(function() return entity.get_fluid_temperature() end)
-    -- Direct properties
-    try_temp(function() return entity.fluid_temperature end)
-    try_temp(function() return entity.temperature end)
-    -- Fluidbox fallbacks
-    if temp == nil then
-        local fb = nil
-        local ok3, fb_result = pcall(function() return entity.fluidbox end)
-        if ok3 and fb_result then fb = fb_result end
-        if fb == nil then
-            local ok4, fb_result2 = pcall(function() return entity.get_fluidbox(1) end)
-            if ok4 and fb_result2 then fb = fb_result2 end
-        end
-        if fb then
-            try_temp(function() return fb.get_temperature(1) end)
-            try_temp(function() return fb.temperature end)
-        end
-    end
-
-    -- Cache result (no debug spam in production)
-    if temp ~= nil then
-        storage.tank_fluid_temps[entity.unit_number] = temp
-    else
-        storage.tank_fluid_temps[entity.unit_number] = nil
-    end
+    storage.tank_fluid_temps[entity.unit_number] = read_tank_heat(entity)
 end)
 script.on_event(defines.events.on_entity_died, function(event)
     local entity = event.entity
@@ -183,198 +131,193 @@ script.on_event("open-gui", function(event)
     end
 end)
 
--- ============================================================
--- No-Flushing logic (integrated from the No-Flushing mod)
--- Prevents flushing/destroying fluids that pyHM considers
--- hard to dispose of, while preserving fluid temperature.
--- ============================================================
+-- Fluid retention system for pyHM.
+-- Prevents destruction of certain fluids via flushing or tank mining,
+-- and attempts to preserve fluid temperature when restoration occurs.
+-- Uses pyHM runtime settings for configuration.
 
-local function str_is_in_comma_sep_str(inputstr, comma_sep_str)
-    for str in string.gmatch(comma_sep_str, "([^\\,]+)") do
-        if str == inputstr then
+local function fluid_name_in_list(name, list_str)
+    for item in string.gmatch(list_str, "([^,]+)") do
+        if item == name then
             return true
         end
     end
     return false
 end
 
-local FLUSHABLE_FLUIDS = "water,steam"
+local ALLOWED_FLUID_LIST = "water,steam"
 
-local function is_flushable_fluid(fluid_name)
-    if settings.global["pyhm-noflush-block-steam-water"].value then
-        if fluid_name == "steam" or fluid_name == "water" then
-            return false
-        end
+local function fluid_is_protected(fluid_name)
+    local block_common = settings.global["pyhm-noflush-block-steam-water"].value
+    if block_common and (fluid_name == "steam" or fluid_name == "water") then
+        return true
     end
-    return str_is_in_comma_sep_str(fluid_name, FLUSHABLE_FLUIDS)
+    return not fluid_name_in_list(fluid_name, ALLOWED_FLUID_LIST)
 end
 
-local function is_flushing_disallowed(fluid_name, amount)
-    if is_flushable_fluid(fluid_name) then
+local function block_fluid_operation(fluid_name, amount)
+    if not fluid_is_protected(fluid_name) then
         return false
     end
-    return amount > settings.global["pyhm-noflush-allowed-flushable-amount"].value
+    local limit = settings.global["pyhm-noflush-allowed-flushable-amount"].value
+    return amount > limit
+end
+
+local function read_tank_heat(entity)
+    local fetchers = {
+        function() return entity.get_fluid_segment_temperature(1) end,
+        function() return entity.get_fluid_segment_temperature() end,
+        function()
+            local data = entity.get_fluid_segment_contents(1)
+            if type(data) == "table" then return data.temperature end
+            return nil
+        end,
+        function() return entity.get_fluid_temperature(1) end,
+        function() return entity.get_fluid_temperature() end,
+        function() return entity.fluid_temperature end,
+        function() return entity.temperature end,
+    }
+
+    for _, fetch in ipairs(fetchers) do
+        local ok, value = pcall(fetch)
+        if ok and value ~= nil then
+            return value
+        end
+    end
+
+    local box = nil
+    local ok_box, box_result = pcall(function()
+        local ok_fb, fb = pcall(function() return entity.fluidbox end)
+        if ok_fb and fb then return fb end
+        local ok_gfb, gfb = pcall(function() return entity.get_fluidbox(1) end)
+        if ok_gfb and gfb then return gfb end
+        return nil
+    end)
+    if ok_box and box_result then box = box_result end
+
+    if box then
+        local ok_t, t_val = pcall(function() return box.get_temperature(1) end)
+        if ok_t and t_val ~= nil then return t_val end
+        local ok_prop, t_prop = pcall(function() return box.temperature end)
+        if ok_prop and t_prop ~= nil then return t_prop end
+    end
+
+    return nil
 end
 script.on_event(defines.events.on_player_flushed_fluid, function(event)
-    if is_flushing_disallowed(event.fluid, event.amount) then
-        local fluid_temperature = nil
-        if event.temperature then
-            fluid_temperature = event.temperature
-        end
-        if not fluid_temperature and event.entity and event.entity.unit_number then
-            fluid_temperature = storage.tank_fluid_temps and storage.tank_fluid_temps[event.entity.unit_number]
-        end
-        if fluid_temperature == nil then
-            local fluidbox = nil
-            local function try_read_temp(fn)
-                local ok, val = pcall(fn)
-                if ok and val ~= nil then return val end
-                return nil
-            end
-            fluid_temperature = try_read_temp(function() return event.entity.get_fluid_segment_temperature(1) end)
-            if fluid_temperature == nil then
-                fluid_temperature = try_read_temp(function() return event.entity.get_fluid_segment_temperature() end)
-            end
-            if fluid_temperature == nil then
-                fluid_temperature = try_read_temp(function()
-                    local contents = event.entity.get_fluid_segment_contents(1)
-                    if contents and type(contents) == "table" then
-                        return contents.temperature
-                    end
-                    return nil
-                end)
-            end
-            if fluid_temperature == nil then
-                fluid_temperature = try_read_temp(function() return event.entity.get_fluid_temperature(1) end)
-            end
-            if fluid_temperature == nil then
-                fluid_temperature = try_read_temp(function() return event.entity.get_fluid_temperature() end)
-            end
-            if fluid_temperature == nil then
-                fluid_temperature = try_read_temp(function() return event.entity.fluid_temperature end)
-            end
-            if fluid_temperature == nil then
-                fluid_temperature = try_read_temp(function() return event.entity.temperature end)
-            end
-            if fluid_temperature == nil then
-                local ok, result = pcall(function()
-                    local ok_fb, fb_result = pcall(function() return event.entity.fluidbox end)
-                    if ok_fb and fb_result then return fb_result end
-                    local ok_gfb, gfb_result = pcall(function() return event.entity.get_fluidbox(1) end)
-                    if ok_gfb and gfb_result then return gfb_result end
-                    return nil
-                end)
-                if ok and result then fluidbox = result end
-                if fluidbox then
-                    fluid_temperature = try_read_temp(function() return fluidbox.get_temperature(1) end)
-                    if fluid_temperature == nil then
-                        fluid_temperature = try_read_temp(function() return fluidbox.temperature end)
-                    end
-                end
-            end
-        end
+    if not block_fluid_operation(event.fluid, event.amount) then return end
 
-        local insert_data = { name = event.fluid, amount = event.amount }
-        if fluid_temperature ~= nil then
-            insert_data.temperature = fluid_temperature
-        end
-        ok = pcall(function() event.entity.insert_fluid(insert_data) end)
-
-        if fluid_temperature ~= nil then
-            local temp_set = false
-            local ok0, _ = pcall(function()
-                event.entity.set_fluid_temperature(fluid_temperature)
-                return true
-            end)
-            if ok0 then temp_set = true end
-            if not temp_set then
-            local ok_s, _ = pcall(function()
-                event.entity.set_fluid_segment_temperature(1, fluid_temperature)
-                return true
-            end)
-            if ok_s then temp_set = true end
-            end
-            if not temp_set then
-            local ok3, result3 = pcall(function()
-                event.entity.set_fluidbox(1, { name = event.fluid, amount = event.amount, temperature = fluid_temperature })
-                return true
-            end)
-            if ok3 then temp_set = true end
-            end
-            local function get_entity_fluidbox(ent)
-                local ok, result = pcall(function()
-                    local ok_fb, fb_result = pcall(function() return ent.fluidbox end)
-                    if ok_fb and fb_result then return fb_result end
-                    local ok_gfb, gfb_result = pcall(function() return ent.get_fluidbox(1) end)
-                    if ok_gfb and gfb_result then return gfb_result end
-                    return nil
-                end)
-                if ok then return result end
-                return nil
-            end
-            if not temp_set then
-                local fb = get_entity_fluidbox(event.entity)
-                if fb and fb.set_temperature then
-                    pcall(function() fb.set_temperature(1, fluid_temperature) end)
-                    temp_set = true
-                end
-            end
-            if not temp_set then
-                local fb = get_entity_fluidbox(event.entity)
-                if fb and type(fb) == "table" then
-                    pcall(function() fb.temperature = fluid_temperature end)
-                    temp_set = true
-                end
-            end
-        end
-
-        game.print("Sorry, you can't flush " .. math.floor(event.amount) .. " " .. event.fluid
-            .. "! You must consume the fluid in the game.")
+    local heat = nil
+    if event.temperature then
+        heat = event.temperature
     end
+    if not heat and event.entity and event.entity.unit_number then
+        heat = storage.tank_fluid_temps and storage.tank_fluid_temps[event.entity.unit_number]
+    end
+    if not heat then
+        heat = read_tank_heat(event.entity)
+    end
+
+    local insert_payload = { name = event.fluid, amount = event.amount }
+    if heat then
+        insert_payload.temperature = heat
+    end
+    pcall(function() event.entity.insert_fluid(insert_payload) end)
+
+    if heat then
+        local applied = false
+
+        local ok_direct, _ = pcall(function()
+            event.entity.set_fluid_temperature(heat)
+            return true
+        end)
+        if ok_direct then applied = true end
+
+        if not applied then
+            local ok_seg, _ = pcall(function()
+                event.entity.set_fluid_segment_temperature(1, heat)
+                return true
+            end)
+            if ok_seg then applied = true end
+        end
+
+        if not applied then
+            local ok_box_set, _ = pcall(function()
+                event.entity.set_fluidbox(1, { name = event.fluid, amount = event.amount, temperature = heat })
+                return true
+            end)
+            if ok_box_set then applied = true end
+        end
+
+        if not applied then
+            local fb = nil
+            local ok_fb, fb_result = pcall(function()
+                local ok_x, x = pcall(function() return event.entity.fluidbox end)
+                if ok_x and x then return x end
+                local ok_y, y = pcall(function() return event.entity.get_fluidbox(1) end)
+                if ok_y and y then return y end
+                return nil
+            end)
+            if ok_fb and fb_result then fb = fb_result end
+
+            if fb then
+                if fb.set_temperature then
+                    pcall(function() fb.set_temperature(1, heat) end)
+                    applied = true
+                elseif type(fb) == "table" then
+                    pcall(function() fb.temperature = heat end)
+                    applied = true
+                end
+            end
+        end
+    end
+
+    game.print("Sorry, you can't flush " .. math.floor(event.amount) .. " " .. event.fluid
+        .. "! You must consume the fluid in the game.")
 end)
-local function get_remaining_fluid_segment_capacity(entity, fluid, current_amount)
-    for i = 1, entity.fluids_count do
-        if entity.get_fluid_segment_fluid(i).name == fluid then
-            local capacity = entity.get_fluid_segment_capacity(i)
-            return capacity - current_amount - entity.get_fluid_capacity(i)
+local function tank_free_space(entity, fluid_name, current_amount)
+    for index = 1, entity.fluids_count do
+        if entity.get_fluid_segment_fluid(index).name == fluid_name then
+            local capacity = entity.get_fluid_segment_capacity(index)
+            return capacity - current_amount - entity.get_fluid_capacity(index)
         end
     end
+    return 0
 end
 
-local function handle_pre_mine_event(entity, is_robot_mining)
-    local fluid_contents = entity.get_fluid_contents()
-    for fluid, amount in pairs(fluid_contents) do
-        if is_flushing_disallowed(fluid, amount) then
+local function prevent_tank_mining(entity, is_by_robot)
+    local contents = entity.get_fluid_contents()
+    for fluid_name, amount in pairs(contents) do
+        if block_fluid_operation(fluid_name, amount) then
             if not settings.global["pyhm-noflush-prevent-deconstruction"].value then
                 return
             end
             if entity.type == "storage-tank" then
-                local remaining_capacity = get_remaining_fluid_segment_capacity(entity, fluid, amount)
-                if remaining_capacity > amount then
+                local free = tank_free_space(entity, fluid_name, amount)
+                if free > amount then
                     return
                 end
                 game.print(
-                    "Sorry, you can't delete this storage tank when " .. math.floor(amount) .. " " .. fluid
+                    "Sorry, you can't delete this storage tank when " .. math.floor(amount) .. " " .. fluid_name
                     .. " would be destroyed by doing so. You must consume the fluid in the game."
                 )
                 entity.cancel_deconstruction(entity.force, entity.last_user)
-                if not is_robot_mining then
+                if not is_by_robot then
                     entity.clone({ position = entity.position })
                 end
             end
         end
     end
-    return true
 end
 
 script.on_event(defines.events.on_pre_player_mined_item, function(event)
-    handle_pre_mine_event(event.entity, false)
+    prevent_tank_mining(event.entity, false)
 end)
 
 script.on_event(defines.events.on_robot_pre_mined, function(event)
-    handle_pre_mine_event(event.entity, true)
+    prevent_tank_mining(event.entity, true)
 end)
 
 script.on_event(defines.events.on_space_platform_pre_mined, function(event)
-    handle_pre_mine_event(event.entity, false)
+    prevent_tank_mining(event.entity, false)
 end)
