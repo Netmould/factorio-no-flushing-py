@@ -49,7 +49,7 @@ data:extend({
     {
         type = "bool-setting",
         name = "pyhm-noflush-block-steam-water",
-        default_value = true,
+        default_value = false,
         setting_type = "runtime-global"
     },
     {
