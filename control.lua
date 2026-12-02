@@ -73,53 +73,34 @@ script.on_nth_tick(87, function(event)
     end
 end)
 
--- Temperature preservation test: trying all Factorio 2.0/2.1 fluidbox APIs.
--- Storage tanks live in a shared LuaFluidSegment, so entity-level APIs return nil.
--- The working API is fb.get_fluid_segment_fluid(1) on LuaFluidBox.
+-- Temperature preservation test: entity.get_fluid(i) directly on LuaEntity.
+-- Factorio 2.1 REMOVED entity.fluidbox from LuaEntity — all fluidbox-level APIs
+-- (fb.get_fluid, fb.get_fluid_segment_fluid, etc.) will fail because fb is nil.
+-- Use entity.get_fluid(i) with entity.fluids_count as the loop bound.
 local function read_tank_heat(entity)
-    -- Debug: bracket access LuaFluidBox[1]
+    -- Try entity.get_fluid(1) directly on LuaEntity
     local ok_idx, idx_val = pcall(function()
-        local fb = entity.fluidbox
-        if fb and fb[1] then
-            return fb[1].temperature
+        local count = entity.fluids_count or 0
+        if count >= 1 then
+            local fluid = entity.get_fluid(1)
+            if fluid then
+                return fluid.temperature
+            end
         end
         return nil
     end)
     if ok_idx and idx_val ~= nil then
-        game.print("[pyHM] HOT: fluidbox[1].temperature=" .. tostring(idx_val))
+        game.print("[pyHM] HOT: entity.get_fluid(1).temperature=" .. tostring(idx_val))
         return idx_val
     end
 
-    local fb = nil
-    local ok_fb, fb_result = pcall(function() return entity.fluidbox end)
-    if ok_fb and fb_result then fb = fb_result end
-
-    if fb then
-        -- Try direct fluidbox read (Factorio 2.0+ method on LuaFluidBox)
-        for i = 1, #fb do
-            local ok_fluid, fluid = pcall(function() return fb.get_fluid(i) end)
-            if ok_fluid and fluid and fluid.temperature then
-                game.print("[pyHM] HOT: fb.get_fluid(" .. i .. ").temperature=" .. tostring(fluid.temperature))
-                return fluid.temperature
-            end
-        end
-
-        -- KEY API for Factorio 2.0/2.1 storage tanks: get_fluid_segment_fluid on LuaFluidBox
-        local ok_seg_fluid, seg_fluid = pcall(function() return fb.get_fluid_segment_fluid(1) end)
-        if ok_seg_fluid and seg_fluid and seg_fluid.temperature then
-            game.print("[pyHM] HOT: fb.get_fluid_segment_fluid(1).temperature=" .. tostring(seg_fluid.temperature))
-            return seg_fluid.temperature
-        end
-
-        -- Fallback: get_fluid_segment_contents on LuaFluidBox
-        local ok_seg, seg_contents = pcall(function() return fb.get_fluid_segment_contents(1) end)
-        if ok_seg and seg_contents then
-            for name, data in pairs(seg_contents) do
-                if type(data) == "table" and data.temperature then
-                    game.print("[pyHM] HOT: fb.get_fluid_segment_contents(1)." .. name .. ".temperature=" .. tostring(data.temperature))
-                    return data.temperature
-                end
-            end
+    -- Loop through all fluids using fluids_count as bound
+    local count = entity.fluids_count or 0
+    for i = 1, count do
+        local ok_fluid, fluid = pcall(function() return entity.get_fluid(i) end)
+        if ok_fluid and fluid and fluid.temperature then
+            game.print("[pyHM] HOT: entity.get_fluid(" .. i .. ").temperature=" .. tostring(fluid.temperature))
+            return fluid.temperature
         end
     end
 
