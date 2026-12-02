@@ -3,7 +3,7 @@ require "scripts.composite-entity"
 local function init()
     storage.composite_entities = storage.composite_entities or {}
     storage.coal_plants = storage.coal_plants or {}
-    storage.tank_fluid_temps = storage.tank_fluid_temps or {}
+    storage.pyhm_temps = storage.pyhm_temps or {}
     for _, force in pairs(game.forces) do
         force.manual_crafting_speed_modifier = 2
     end
@@ -73,35 +73,69 @@ script.on_nth_tick(87, function(event)
     end
 end)
 
--- Read storage tank fluid temperature using entity.get_fluid(i) directly on LuaEntity.
--- Factorio 2.1 REMOVED entity.fluidbox from LuaEntity, so entity.get_fluid(i)
--- with entity.fluids_count is the correct API.
-local function read_tank_heat(entity)
-    -- Try entity.get_fluid(1) directly on LuaEntity
-    local ok_idx, idx_val = pcall(function()
-        local count = entity.fluids_count or 0
-        if count >= 1 then
-            local fluid = entity.get_fluid(1)
-            if fluid then
-                return fluid.temperature
+-- BFS snapshot of the entire connected fluid system temperature when a player
+-- opens any entity GUI. Factorio 2.1 stores fluid temperature per-segment,
+-- so we crawl get_fluid_connections to map every connected entity's fluids
+-- and temperatures before the flush event removes them.
+local function snapshot_fluid_system(player_index, start_entity)
+    if not (start_entity and start_entity.valid) then return end
+
+    storage.pyhm_temps = storage.pyhm_temps or {}
+    storage.pyhm_temps[player_index] = {
+        by_unit = {},
+        fallback = {},
+    }
+
+    local by_unit = storage.pyhm_temps[player_index].by_unit
+    local fallback = storage.pyhm_temps[player_index].fallback
+    local visited = {}
+    local queue = { start_entity }
+    local head = 1
+
+    if start_entity.unit_number then
+        visited[start_entity.unit_number] = true
+    end
+
+    -- BFS across the entire connected fluid system (up to 2,000 entities for UPS safety)
+    while head <= #queue and head <= 2000 do
+        local curr = queue[head]
+        head = head + 1
+
+        if curr and curr.valid then
+            local count = curr.fluids_count or 0
+            local unit_temps = {}
+
+            for i = 1, count do
+                local ok, f = pcall(function() return curr.get_fluid(i) end)
+                if ok and f and f.name and f.temperature then
+                    unit_temps[f.name] = f.temperature
+                    -- Keep first-seen fallback per fluid name
+                    if not fallback[f.name] then
+                        fallback[f.name] = f.temperature
+                    end
+                end
+
+                -- Traverse connected fluid entities (pipes, tanks, pumps, valves, machines)
+                local ok_conns, conns = pcall(function() return curr.get_fluid_connections(i) end)
+                if ok_conns and conns then
+                    for _, conn in pairs(conns) do
+                        local neighbor = conn.owner or conn.entity or conn
+                        if neighbor and neighbor.valid then
+                            local uid = neighbor.unit_number
+                            if uid and not visited[uid] then
+                                visited[uid] = true
+                                queue[#queue + 1] = neighbor
+                            end
+                        end
+                    end
+                end
+            end
+
+            if curr.unit_number and next(unit_temps) then
+                by_unit[curr.unit_number] = unit_temps
             end
         end
-        return nil
-    end)
-    if ok_idx and idx_val ~= nil then
-        return idx_val
     end
-
-    -- Loop through all fluids using fluids_count as bound
-    local count = entity.fluids_count or 0
-    for i = 1, count do
-        local ok_fluid, fluid = pcall(function() return entity.get_fluid(i) end)
-        if ok_fluid and fluid and fluid.temperature then
-            return fluid.temperature
-        end
-    end
-
-    return nil
 end
 
 -- Cache storage tank fluid temperature when the player opens its GUI.
@@ -114,11 +148,11 @@ script.on_event(defines.events.on_gui_opened, function(event)
     if not entity or not entity.valid then return end
     if not entity.unit_number then return end
 
-    storage.tank_fluid_temps = storage.tank_fluid_temps or {}
+    storage.pyhm_temps = storage.pyhm_temps or {}
 
     if entity.type ~= "storage-tank" then return end
 
-    storage.tank_fluid_temps[entity.unit_number] = read_tank_heat(entity)
+    snapshot_fluid_system(event.player_index, entity)
 end)
 script.on_event(defines.events.on_entity_died, function(event)
     local entity = event.entity
@@ -199,14 +233,19 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
     if not block_fluid_operation(event.fluid, event.amount) then return end
 
     local heat = nil
-    if event.temperature then
-        heat = event.temperature
-    end
-    if not heat and event.entity and event.entity.unit_number then
-        heat = storage.tank_fluid_temps and storage.tank_fluid_temps[event.entity.unit_number]
-    end
-    if not heat then
-        heat = read_tank_heat(event.entity)
+    local entity = event.entity
+    if entity and entity.valid then
+        local cache = storage.pyhm_temps and storage.pyhm_temps[event.player_index]
+        if cache then
+            -- 1. Exact segment/entity match (preserves different temperatures of the SAME fluid!)
+            if entity.unit_number and cache.by_unit[entity.unit_number] then
+                heat = cache.by_unit[entity.unit_number][event.fluid]
+            end
+            -- 2. Fallback by fluid name across the whole system
+            if not heat and cache.fallback then
+                heat = cache.fallback[event.fluid]
+            end
+        end
     end
 
     local insert_payload = { name = event.fluid, amount = event.amount }
