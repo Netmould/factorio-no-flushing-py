@@ -78,6 +78,9 @@ end)
 -- opens any entity GUI. Factorio 2.1 stores fluid temperature per-segment,
 -- so we crawl get_fluid_connections to map every connected entity's fluids
 -- and temperatures before the flush event removes them.
+-- Snapshot connected fluid entities when a player opens any fluid GUI.
+-- Uses get_fluid_box_pipe_connections and stays strictly within matching fluids
+-- so it doesn't cross through multi-fluid machines into the entire base.
 local function snapshot_fluid_system(player_index, start_entity)
     if not (start_entity and start_entity.valid) then return end
 
@@ -85,10 +88,10 @@ local function snapshot_fluid_system(player_index, start_entity)
     storage.pyhm_temps[player_index] = {
         by_unit = {},
         fallback = {},
+        snapshots = {},
     }
 
-    local by_unit = storage.pyhm_temps[player_index].by_unit
-    local fallback = storage.pyhm_temps[player_index].fallback
+    local data = storage.pyhm_temps[player_index]
     local visited = {}
     local queue = { start_entity }
     local head = 1
@@ -97,47 +100,72 @@ local function snapshot_fluid_system(player_index, start_entity)
         visited[start_entity.unit_number] = true
     end
 
-    -- BFS across the entire connected fluid system (up to 2,000 entities for UPS safety)
-    while head <= #queue and head <= 2000 do
+    local target_fluids = {}
+    for i = 1, (start_entity.fluids_count or 0) do
+        local ok, f = pcall(function() return start_entity.get_fluid(i) end)
+        if ok and f and f.name then
+            target_fluids[f.name] = true
+        end
+    end
+
+    while not (head > #queue) and not (head > 25000) do
         local curr = queue[head]
         head = head + 1
 
         if curr and curr.valid then
             local count = curr.fluids_count or 0
             local unit_temps = {}
+            local matches_target = (curr == start_entity)
 
             for i = 1, count do
                 local ok, f = pcall(function() return curr.get_fluid(i) end)
-                if ok and f and f.name and f.temperature then
-                    unit_temps[f.name] = f.temperature
-                    -- Keep first-seen fallback per fluid name
-                    if not fallback[f.name] then
-                        fallback[f.name] = f.temperature
-                    end
-                end
-
-                -- Traverse connected fluid entities (pipes, tanks, pumps, valves, machines)
-                local ok_conns, conns = pcall(function() return curr.get_fluid_connections(i) end)
-                if ok_conns and conns then
-                    for _, conn in pairs(conns) do
-                        local neighbor = conn.owner or conn.entity or conn
-                        if neighbor and neighbor.valid then
-                            local uid = neighbor.unit_number
-                            if uid and not visited[uid] then
-                                visited[uid] = true
-                                queue[#queue + 1] = neighbor
+                if ok and f and f.name then
+                    if not next(target_fluids) or target_fluids[f.name] then
+                        matches_target = true
+                        if f.temperature then
+                            unit_temps[f.name] = f.temperature
+                            if not data.fallback[f.name] then
+                                data.fallback[f.name] = f.temperature
                             end
+                        end
+                        if f.amount and f.amount > 0 then
+                            data.snapshots[#data.snapshots + 1] = {
+                                entity = curr,
+                                name = f.name,
+                                amount = f.amount,
+                                temperature = f.temperature,
+                            }
                         end
                     end
                 end
             end
 
             if curr.unit_number and next(unit_temps) then
-                by_unit[curr.unit_number] = unit_temps
+                data.by_unit[curr.unit_number] = unit_temps
+            end
+
+            if matches_target or count == 0 then
+                for i = 1, count do
+                    local ok_conns, conns = pcall(function() return curr.get_fluid_box_pipe_connections(i) end)
+                    if ok_conns and conns then
+                        for _, conn in pairs(conns) do
+                            local neighbor = conn.target
+                            if neighbor and neighbor.valid then
+                                local uid = neighbor.unit_number
+                                if uid and not visited[uid] then
+                                    visited[uid] = true
+                                    queue[#queue + 1] = neighbor
+                                end
+                            end
+                        end
+                    end
+                end
             end
         end
     end
 end
+
+
 
 -- Cache storage tank fluid temperature when the player opens its GUI.
 -- The flush event fires after the fluid is already removed, so we must
@@ -232,55 +260,34 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
     local cache = storage.pyhm_temps and storage.pyhm_temps[event.player_index]
     local fallback_heat = cache and cache.fallback and cache.fallback[event.fluid]
 
-    local function get_heat_for(target)
-        if cache and target.unit_number and cache.by_unit[target.unit_number] then
-            return cache.by_unit[target.unit_number][event.fluid] or fallback_heat
-        end
-        return fallback_heat
-    end
-
-    -- 1. Try inserting into the clicked entity first
-    local remaining = event.amount
-    local payload = { name = event.fluid, amount = remaining, temperature = get_heat_for(entity) }
-    local ok, inserted = pcall(function() return entity.insert_fluid(payload) end)
-    if ok and inserted then
-        remaining = remaining - inserted
-    end
-
-    -- 2. If the user flushed the whole fluid system (past pumps/valves) and the clicked
-    -- segment couldn't hold all of it, distribute the rest across connected entities
-    if remaining > 0.1 then
-        local visited = {}
-        local queue = { entity }
-        local head = 1
-        if entity.unit_number then visited[entity.unit_number] = true end
-
-        while head <= #queue and head <= 2000 and remaining > 0.1 do
-            local curr = queue[head]
-            head = head + 1
-            if curr and curr.valid then
-                if curr ~= entity then
-                    local p = { name = event.fluid, amount = remaining, temperature = get_heat_for(curr) }
-                    local ok_ins, ins = pcall(function() return curr.insert_fluid(p) end)
-                    if ok_ins and ins and ins > 0 then
-                        remaining = remaining - ins
+    -- 1. Restore exact pre-flush amounts & temperatures from the snapshot for any entity that is now empty/lower
+    if cache and cache.snapshots then
+        for _, snap in ipairs(cache.snapshots) do
+            if snap.name == event.fluid and snap.entity and snap.entity.valid then
+                local current = snap.entity.get_fluid_count(event.fluid)
+                local missing = snap.amount - current
+                if missing > 0.1 then
+                    local payload = { name = event.fluid, amount = missing }
+                    if snap.temperature then
+                        payload.temperature = snap.temperature
                     end
-                end
-
-                for i = 1, (curr.fluids_count or 0) do
-                    local ok_c, conns = pcall(function() return curr.get_fluid_connections(i) end)
-                    if ok_c and conns then
-                        for _, conn in pairs(conns) do
-                            local neighbor = conn.owner or conn.entity or conn
-                            if neighbor and neighbor.valid and neighbor.unit_number and not visited[neighbor.unit_number] then
-                                visited[neighbor.unit_number] = true
-                                queue[#queue + 1] = neighbor
-                            end
-                        end
-                    end
+                    pcall(function() snap.entity.insert_fluid(payload) end)
                 end
             end
         end
+    end
+
+    -- 2. Fallback: if the clicked entity is still missing fluid (e.g., flushed without snapshot), insert directly
+    if entity.get_fluid_count(event.fluid) < 0.1 then
+        local heat = fallback_heat
+        if cache and entity.unit_number and cache.by_unit[entity.unit_number] then
+            heat = cache.by_unit[entity.unit_number][event.fluid] or fallback_heat
+        end
+        local payload = { name = event.fluid, amount = event.amount }
+        if heat then
+            payload.temperature = heat
+        end
+        pcall(function() entity.insert_fluid(payload) end)
     end
 
     local player = game.get_player(event.player_index)
@@ -289,6 +296,7 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
             .. "! You must consume the fluid in the game.")
     end
 end)
+
 
 
 local function tank_free_space(entity, fluid_name, current_amount)
