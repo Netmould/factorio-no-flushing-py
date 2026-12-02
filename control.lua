@@ -255,54 +255,6 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
     end
     pcall(function() event.entity.insert_fluid(insert_payload) end)
 
-    if heat then
-        local applied = false
-
-        local ok_direct, _ = pcall(function()
-            event.entity.set_fluid_temperature(heat)
-            return true
-        end)
-        if ok_direct then applied = true end
-
-        if not applied then
-            local ok_seg, _ = pcall(function()
-                event.entity.set_fluid_segment_temperature(1, heat)
-                return true
-            end)
-            if ok_seg then applied = true end
-        end
-
-        if not applied then
-            local ok_box_set, _ = pcall(function()
-                event.entity.set_fluidbox(1, { name = event.fluid, amount = event.amount, temperature = heat })
-                return true
-            end)
-            if ok_box_set then applied = true end
-        end
-
-        if not applied then
-            local fb = nil
-            local ok_fb, fb_result = pcall(function()
-                local ok_x, x = pcall(function() return event.entity.fluidbox end)
-                if ok_x and x then return x end
-                local ok_y, y = pcall(function() return event.entity.get_fluidbox(1) end)
-                if ok_y and y then return y end
-                return nil
-            end)
-            if ok_fb and fb_result then fb = fb_result end
-
-            if fb then
-                if fb.set_temperature then
-                    pcall(function() fb.set_temperature(1, heat) end)
-                    applied = true
-                elseif type(fb) == "table" then
-                    pcall(function() fb.temperature = heat end)
-                    applied = true
-                end
-            end
-        end
-    end
-
     game.print("Sorry, you can't flush " .. math.floor(event.amount) .. " " .. event.fluid
         .. "! You must consume the fluid in the game.")
 end)
