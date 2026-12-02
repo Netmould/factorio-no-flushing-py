@@ -73,10 +73,9 @@ script.on_nth_tick(87, function(event)
     end
 end)
 
--- Temperature preservation test: entity.get_fluid(i) directly on LuaEntity.
--- Factorio 2.1 REMOVED entity.fluidbox from LuaEntity — all fluidbox-level APIs
--- (fb.get_fluid, fb.get_fluid_segment_fluid, etc.) will fail because fb is nil.
--- Use entity.get_fluid(i) with entity.fluids_count as the loop bound.
+-- Read storage tank fluid temperature using entity.get_fluid(i) directly on LuaEntity.
+-- Factorio 2.1 REMOVED entity.fluidbox from LuaEntity, so entity.get_fluid(i)
+-- with entity.fluids_count is the correct API.
 local function read_tank_heat(entity)
     -- Try entity.get_fluid(1) directly on LuaEntity
     local ok_idx, idx_val = pcall(function()
@@ -90,7 +89,6 @@ local function read_tank_heat(entity)
         return nil
     end)
     if ok_idx and idx_val ~= nil then
-        game.print("[pyHM] HOT: entity.get_fluid(1).temperature=" .. tostring(idx_val))
         return idx_val
     end
 
@@ -99,12 +97,10 @@ local function read_tank_heat(entity)
     for i = 1, count do
         local ok_fluid, fluid = pcall(function() return entity.get_fluid(i) end)
         if ok_fluid and fluid and fluid.temperature then
-            game.print("[pyHM] HOT: entity.get_fluid(" .. i .. ").temperature=" .. tostring(fluid.temperature))
             return fluid.temperature
         end
     end
 
-    game.print("[pyHM] COLD: no temperature API returned a value for unit=" .. tostring(entity.unit_number))
     return nil
 end
 
@@ -119,14 +115,10 @@ script.on_event(defines.events.on_gui_opened, function(event)
     if not entity.unit_number then return end
 
     storage.tank_fluid_temps = storage.tank_fluid_temps or {}
-    storage.pyhm_player_temp = storage.pyhm_player_temp or {}
 
     if entity.type ~= "storage-tank" then return end
 
-    local temp = read_tank_heat(entity)
-    storage.tank_fluid_temps[entity.unit_number] = temp
-    storage.pyhm_player_temp[event.player_index] = { fluid = entity.get_fluid_contents() and next(entity.get_fluid_contents()) or "steam", temp = temp }
-    local cached = storage.tank_fluid_temps[entity.unit_number]
+    storage.tank_fluid_temps[entity.unit_number] = read_tank_heat(entity)
 end)
 script.on_event(defines.events.on_entity_died, function(event)
     local entity = event.entity
@@ -207,27 +199,15 @@ script.on_event(defines.events.on_player_flushed_fluid, function(event)
     if not block_fluid_operation(event.fluid, event.amount) then return end
 
     local heat = nil
-    local heat_source = "none"
     if event.temperature then
         heat = event.temperature
-        heat_source = "event"
     end
     if not heat and event.entity and event.entity.unit_number then
         heat = storage.tank_fluid_temps and storage.tank_fluid_temps[event.entity.unit_number]
-        if heat then heat_source = "cache" end
-    end
-    if not heat and event.player_index then
-        local player_cache = storage.pyhm_player_temp and storage.pyhm_player_temp[event.player_index]
-        if player_cache and player_cache.temp then
-            heat = player_cache.temp
-            heat_source = "player_cache"
-        end
     end
     if not heat then
         heat = read_tank_heat(event.entity)
-        if heat then heat_source = "direct" end
     end
-    game.print("[pyHM] Flush: fluid=" .. event.fluid .. " amount=" .. math.floor(event.amount) .. " temp=" .. tostring(heat) .. " source=" .. heat_source)
 
     local insert_payload = { name = event.fluid, amount = event.amount }
     if heat then
